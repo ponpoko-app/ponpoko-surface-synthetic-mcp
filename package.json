@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "@ponpoko-app/surface-sdk": "file:./vendor/ponpoko-app-surface-sdk-1.4.0.tgz"
+  },
+  "private": true,
+  "scripts": {
+    "build": "bun build.mjs",
+    "test": "bun test"
+  },
+  "type": "module",
+  "version": "1.14.1"
+}
