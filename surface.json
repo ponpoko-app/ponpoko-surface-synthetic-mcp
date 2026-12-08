@@ -1,0 +1,51 @@
+{
+  "id": "synthetic-mcp",
+  "name": "Synthetic MCP",
+  "version": "1.14.0",
+  "entry": "index.html",
+  "description": "Cross-OS Synthetic worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
+  "contributes": [
+    {
+      "slot": "nav",
+      "title": "Synthetic MCP",
+      "icon": "assets/icon.png"
+    }
+  ],
+  "backend": {
+    "command": "bin/synthetic-mcp-backend"
+  },
+  "cli": {
+    "command": "bin/synthetic-mcp"
+  },
+  "methods": [
+    "auth.status",
+    "auth.save",
+    "auth.clear",
+    "auth.test",
+    "quota.get",
+    "quota.refresh",
+    "models.list",
+    "models.refresh",
+    "config.get",
+    "config.set",
+    "clients.status",
+    "clients.connect",
+    "clients.disconnect",
+    "clients.install_skill",
+    "history.list",
+    "history.clear",
+    "stats.summary",
+    "playground.run",
+    "memory.l1_list",
+    "memory.l1_close",
+    "memory.l1_delete",
+    "memory.l2_list",
+    "memory.l2_upsert",
+    "memory.l2_toggle",
+    "memory.l2_delete",
+    "memory.l3_list",
+    "memory.l3_promote",
+    "memory.l3_activate",
+    "memory.l3_delete"
+  ]
+}

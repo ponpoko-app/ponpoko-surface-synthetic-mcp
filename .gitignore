@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.ponpoko/
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
