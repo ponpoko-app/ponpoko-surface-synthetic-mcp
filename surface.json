@@ -1,20 +1,22 @@
 {
-  "backend": {
-    "command": "bin/synthetic-mcp-backend"
-  },
-  "cli": {
-    "command": "bin/synthetic-mcp"
-  },
+  "id": "synthetic-mcp",
+  "name": "Synthetic.new MCP",
+  "version": "1.19.0",
+  "entry": "index.html",
+  "description": "Cross-OS Synthetic.new worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
   "contributes": [
     {
-      "icon": "assets/icon.png",
       "slot": "nav",
-      "title": "Synthetic.new MCP"
+      "title": "Synthetic.new MCP",
+      "icon": "assets/icon.png"
     }
   ],
-  "description": "Cross-OS Synthetic.new worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
-  "entry": "index.html",
-  "id": "synthetic-mcp",
+  "backend": {
+    "command": "bin/synthetic-mcp",
+    "args": [
+      "--backend"
+    ]
+  },
   "methods": [
     "auth.status",
     "auth.save",
@@ -30,6 +32,10 @@
     "clients.connect",
     "clients.disconnect",
     "clients.install_skill",
+    "process.status",
+    "process.restart",
+    "tasks.running",
+    "tasks.terminate",
     "history.list",
     "history.clear",
     "stats.summary",
@@ -46,6 +52,12 @@
     "memory.l3_activate",
     "memory.l3_delete"
   ],
-  "name": "Synthetic.new MCP",
-  "version": "1.14.1"
+  "cli": {
+    "command": "bin/synthetic-mcp",
+    "args": []
+  },
+  "sandbox": {
+    "network": "external",
+    "filesystem": "user"
+  }
 }

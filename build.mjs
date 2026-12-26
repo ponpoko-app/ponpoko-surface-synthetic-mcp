@@ -5,7 +5,6 @@ import { findSurfaceProcesses, describeSurfaceProcesses } from "./src/core/insta
 
 const ext = process.platform === "win32" ? ".exe" : "";
 const buildDir = ".build-bin";
-const backendBin = join(buildDir, `synthetic-mcp-backend${ext}`);
 const cliBin = join(buildDir, `synthetic-mcp${ext}`);
 
 await mkdir(buildDir, { recursive: true });
@@ -26,14 +25,14 @@ function compileBinary(entrypoint, outfile) {
 }
 
 try {
-  compileBinary("src/backend.ts", backendBin);
-  compileBinary("src/mcp.ts", cliBin);
+  // Single executable handles both CLI and backend (--backend) so the bundle
+  // stays well under @ponpoko-app/surface-sdk's 256 MiB credential_guard limit.
+  compileBinary("src/entry.ts", cliBin);
 
   await buildSurface({
     entry: "main.ts",
     styles: ["tokens", "components"],
     executables: {
-      backend: backendBin,
       cli: cliBin,
     },
   });
