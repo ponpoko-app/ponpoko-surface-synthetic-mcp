@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-pp-ready="pending">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect · Synthetic MCP</title>
+  <link rel="icon" type="image/png" href="../../assets/icon.png">
+  <link rel="stylesheet" href="../../sdk-tokens.css">
+  <link rel="stylesheet" href="../../sdk-components.css">
+  <link rel="stylesheet" href="../../surface.css">
+  <script type="module" src="../../main.js"></script>
+</head>
+<body data-initial-tab="connect" data-asset-base="../../">
+  <main id="app" class="pp-shell sm-shell" data-density="compact">
+    <div id="host-banner" class="pp-banner sm-host-banner" data-tone="error" role="alert" hidden></div>
+
+    <header class="sm-header">
+      <div class="sm-header-row">
+        <div class="sm-brand">
+          <div class="sm-brand-mark">
+            <img src="../../assets/icon.png" alt="Synthetic MCP" width="24" height="24">
+          </div>
+          <h1 class="sm-app-title">Synthetic MCP · Connect</h1>
+          <span id="app-version" class="pp-status-pill sm-version-pill" title="Installed surface version">v1.20.0</span>
+        </div>
+
+        <div class="sm-header-actions">
+          <span id="header-model-compound" class="sm-compound-pill" hidden>
+            <span id="header-model-pill" class="sm-compound-main"></span>
+            <span id="header-effort-pill" class="sm-compound-sub"></span>
+          </span>
+          <span id="header-quota-pill" class="pp-status-pill pp-num" hidden></span>
+          <button id="btn-header-key" type="button" class="pp-icon-button sm-key-btn" data-open-auth-modal title="API Key & Auth" aria-label="Manage API key">
+            <svg class="sm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.5" cy="15.5" r="5.5"></circle>
+              <path d="m21 2-9.6 9.6"></path>
+              <path d="m15.5 7.5 3 3L22 7l-3-3"></path>
+            </svg>
+            <span id="header-key-dot" class="sm-key-dot" data-state="missing" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="sm-main">
+      <section id="tab-overview" class="sm-panel" role="tabpanel" hidden></section>
+      <section id="tab-connect" class="sm-panel" role="tabpanel"></section>
+      <section id="tab-memory" class="sm-panel" role="tabpanel" hidden></section>
+      <section id="tab-history" class="sm-panel" role="tabpanel" hidden></section>
+    </div>
+
+    <footer class="sm-footer">
+      <div class="sm-status-row">
+        <span id="host-status-dot" class="sm-status-dot" data-state="busy" aria-hidden="true"></span>
+        <p id="host-status" class="pp-status" role="status">Connecting to Ponpoko…</p>
+      </div>
+      <div class="sm-footer-right">
+        <span id="footer-version" class="sm-mono sm-muted-xs">v1.20.0</span>
+      </div>
+    </footer>
+  </main>
+
+  <dialog id="sm-modal" class="sm-modal" aria-modal="true">
+    <div class="sm-modal-head">
+      <h2 id="sm-modal-title" class="sm-modal-title"></h2>
+      <button id="sm-modal-close" type="button" class="pp-icon-button sm-modal-close" aria-label="Close">×</button>
+    </div>
+    <div id="sm-modal-body" class="sm-modal-body"></div>
+    <div id="sm-modal-footer" class="sm-modal-footer" hidden></div>
+  </dialog>
+
+  <div id="sm-toast" class="pp-toast sm-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

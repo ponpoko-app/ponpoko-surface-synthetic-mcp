@@ -17,7 +17,7 @@
     }
   ],
   "description": "Cross-OS Synthetic.new worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
-  "entry": "index.html",
+  "entry": "pages/overview/index.html",
   "id": "synthetic-mcp",
   "methods": [
     "auth.status",
@@ -54,10 +54,40 @@
     "memory.l3_activate",
     "memory.l3_delete"
   ],
-  "name": "Synthetic.new MCP",
+  "name": "Synthetic MCP",
   "sandbox": {
     "filesystem": "user",
     "network": "external"
   },
-  "version": "1.19.1"
+  "version": "1.20.0",
+  "pages": [
+    {
+      "id": "overview",
+      "title": "Overview",
+      "entry": "pages/overview/index.html",
+      "status": "ready",
+      "summary": "Live server status, quota monitor, active model & reasoning effort, process control, and quick API key actions."
+    },
+    {
+      "id": "connect",
+      "title": "Connect",
+      "entry": "pages/connect/index.html",
+      "status": "ready",
+      "summary": "1-click MCP client connector (Claude Code, Codex, Antigravity), skill installer, config, and playground."
+    },
+    {
+      "id": "memory",
+      "title": "Memory",
+      "entry": "pages/memory/index.html",
+      "status": "ready",
+      "summary": "3-layer memory dashboard: L3 prompt versions, L2 verified fixes, and L1 active sessions."
+    },
+    {
+      "id": "history",
+      "title": "History",
+      "entry": "pages/history/index.html",
+      "status": "ready",
+      "summary": "Worker run history, running tasks, duration/token stats, and history cleanup."
+    }
+  ]
 }
