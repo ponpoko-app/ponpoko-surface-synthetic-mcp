@@ -31,6 +31,11 @@ try {
 
   await buildSurface({
     entry: "main.ts",
+    assets: [
+      "assets/clients/antigravity.svg",
+      "assets/clients/claude.svg",
+      "assets/clients/codex.svg",
+    ],
     styles: ["tokens", "components"],
     executables: {
       cli: cliBin,
