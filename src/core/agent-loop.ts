@@ -1,9 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGENT_TOOLS, CONTROL_TOOLS, RUN_SCRIPT_TOOL, fileTarget, listDirectory, missingPathHint, safePath, scheduleToolWaves, searchText } from "./agent-tools.ts";
+import { AGENT_TOOLS, CONTROL_TOOLS, RUN_SCRIPT_TOOL, fileTarget, missingPathHint, scheduleToolWaves } from "./agent-tools.ts";
 import { applyUniqueEdit, checkDelimiterBalance } from "./agent-edit.ts";
-import { compactMessagesForModel } from "./agent-context.ts";
 import {
   BLOAT_GROWTH_RATIO,
   BLOAT_MIN_ADDED_LINES,
@@ -44,7 +43,7 @@ import {
   semanticTurnSignature,
   stopSymptom,
 } from "./agent-guards.ts";
-import { ObservationLoopDetector, checksAreGreen, markProgressNudge, passingChecksAtRevision, postGreenDecision, recordActualEdit, recordCheckTurn, recordScriptProgress, resetProgressForSteer, staleScriptsAtRevision, type WorkerProgress } from "./agent-progress.ts";
+import { ObservationLoopDetector, checksAreGreen, markProgressNudge, postGreenDecision, recordActualEdit, recordScriptProgress, resetProgressForSteer, type WorkerProgress } from "./agent-progress.ts";
 import { classifyDiagnosticPaths } from "./diagnostics.ts";
 import { runGit } from "./agent-git.ts";
 import { isOutsideOwnedPaths } from "./ownership.ts";
@@ -53,8 +52,14 @@ import type { FanoutSession } from "./agent.ts";
 import { consumeWorkerControls, type AppSettings, type L1SessionRecord } from "./db.ts";
 import { getDataDir } from "./paths.ts";
 import { executeScript } from "./scripts.ts";
-import { MODEL_CALL_TIMEOUT_MS, ModelStreamStallError, chatCompletion, stepDownReasoningEffort, stepUpReasoningEffort, type ChatCompletionResult, type ChatMessage, type ReasoningEffort } from "./synthetic.ts";
-import { normalizeAcceptanceCommand, runAcceptanceChecks, type VerificationCheck } from "./verification.ts";
+import { stepUpReasoningEffort, type ChatMessage, type ReasoningEffort } from "./synthetic.ts";
+import type { VerificationCheck } from "./verification.ts";
+import { callModelWithRecovery } from "./agent-model-call.ts";
+import { invalidArgumentsOutput, parsePendingCalls, type PendingCall } from "./agent-tool-calls.ts";
+import { recordVerifyOutcome, runVerification, type VerifyState } from "./agent-verify.ts";
+import { createLineMetricsTracker } from "./agent-line-metrics.ts";
+import { runReadOnlyTool, type ReadToolContext } from "./agent-read-tools.ts";
+import { buildTurnGuides } from "./agent-nudges.ts";
 
 export interface AgentLoopState {
   turnsThisRun: number;
@@ -116,7 +121,16 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
     changedFilesSet, flushChangedFiles, flushProgress, progress, setActivity, scriptChecks,
     prefetchedCompleteFiles, sessionBudgetMs, interactiveCallTimeoutMs,
   } = context;
-  let outOfScopeReads = 0;
+  const readCtx: ReadToolContext = {
+    workdir: session.workdir,
+    fanout,
+    linkedRoots,
+    prefetchedCompleteFiles,
+    changedFilesSet,
+    db,
+    sessionId: session.id,
+    outOfScope: { reads: 0 },
+  };
   let failedCheckStreak = 0;
   let coarseVerifySignatureVal = "";
   let coarseVerifyStreak = 0;
@@ -129,30 +143,12 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
   let syntaxErrorStreak = 0;
   let delimiterImbalanceStreak = 0;
   let stepDownCeiling: ReasoningEffort = "medium";
-  const initialLinesByFile = new Map<string, number>();
-  const currentLinesByFile = new Map<string, number>();
   const unverifiedEditsByFile = new Map<string, number>();
   const ranScriptsInCycle = new Set<string>();
   let someScriptPassedInCycle = false;
   let partialCheckTurns = 0;
-  const updateLiveLineMetrics = (normPath: string, nextContent: string) => {
-    const currentLines = nextContent.split("\n").length;
-    currentLinesByFile.set(normPath, currentLines);
-    let totalDelta = 0;
-    let best: { path: string; delta: number; initial: number; current: number } | null = null;
-    for (const [p, cur] of currentLinesByFile.entries()) {
-      const init = initialLinesByFile.get(p) ?? 0;
-      const delta = cur - init;
-      totalDelta += delta;
-      if (delta > 0 && (!best || delta > best.delta)) {
-        best = { path: p, delta, initial: init, current: cur };
-      }
-    }
-    progress.net_lines_delta = totalDelta;
-    progress.largest_growth_file = best && best.delta >= 50
-      ? `${best.path} (+${best.delta}, ${best.initial}->${best.current})`
-      : null;
-  };
+  const lineMetrics = createLineMetricsTracker(progress);
+  const updateLiveLineMetrics = lineMetrics.update;
   const normalizeRel = (raw: string) => raw.trim().replace(/^\.\//, "").replace(/\\/g, "/");
   let {
     turnsThisRun, totalIn, totalOut, totalLatency, finalStatus, summary, questionForMaster,
@@ -165,16 +161,6 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
   const declaredScripts = Object.keys(fanout?.scripts ?? {});
   const loopDetector = new ObservationLoopDetector();
   if (context.input.task) resetProgressForSteer(progress);
-  const recordVerifyOutcome = (label: string, passed: boolean, output: string) => {
-    if (passed) {
-      verifyErrorSignature = "";
-      verifyErrorStreak = 0;
-      return;
-    }
-    const sig = normalizeVerifyErrorSignature(label, output);
-    verifyErrorStreak = sig === verifyErrorSignature ? verifyErrorStreak + 1 : 1;
-    verifyErrorSignature = sig;
-  };
   const maybeStepUpEffort = (reason: string): string => {
     const next = stepUpReasoningEffort(activeReasoningEffort, stepDownCeiling);
     if (next === activeReasoningEffort) return "";
@@ -185,62 +171,33 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
     return `\n[Harness reasoning step-up: ${prev} -> ${next}] ${reason}`;
   };
   const verify = async (): Promise<boolean> => {
-    const normCmd = (cmd: string) => normalizeAcceptanceCommand(cmd.trim(), session.workdir).replace(/\s+/g, " ");
-    const passingByCmd = new Map<string, { script: string; command: string }>();
-    for (const check of Object.values(progress.checks_by_script)) {
-      if (check.exit_code === 0 && !check.timed_out && check.revision === progress.edit_revision) {
-        passingByCmd.set(normCmd(check.command), { script: check.script, command: check.command });
-      }
-    }
-    const pending: Array<{ index: number; command: string }> = [];
-    const combined: Array<VerificationCheck | null> = acceptanceCommands.map((cmd, index) => {
-      const matched = passingByCmd.get(normCmd(cmd));
-      if (matched) {
-        return {
-          command: normalizeAcceptanceCommand(cmd, session.workdir),
-          exit_code: 0,
-          output: `(reused passing run_script '${matched.script}' at edit revision ${progress.edit_revision})`,
-        };
-      }
-      pending.push({ index, command: cmd });
-      return null;
+    const verifyState: VerifyState = {
+      checks, verifyOutput, hasUnverifiedEdit, unverifiedEditTurns, unverifiedEditCount,
+      editsSinceLastPass, syntaxErrorStreak, delimiterImbalanceStreak,
+      unverifiedEditsByFile, verifyErrorSignature, verifyErrorStreak,
+    };
+    const passed = await runVerification({
+      workdir: session.workdir,
+      acceptanceCommands,
+      timeoutMs: settings.agent_command_timeout_ms,
+      signal: sessionController.signal,
+      turnsUsed: session.turns_used,
+      turnsThisRun,
+      progress,
+      state: verifyState,
+      setActivity,
+      stepUp: (reason: string) => { maybeStepUpEffort(reason); },
     });
-    if (pending.length > 0) {
-      setActivity(`running_acceptance (${pending.length})`);
-      const result = await runAcceptanceChecks(
-        session.workdir,
-        pending.map((p) => p.command),
-        settings.agent_command_timeout_ms,
-        sessionController.signal,
-      );
-      pending.forEach((item, i) => {
-        combined[item.index] = result.checks[i] ?? {
-          command: normalizeAcceptanceCommand(item.command, session.workdir),
-          exit_code: 1,
-          output: "Acceptance check did not produce a result.",
-        };
-      });
-    }
-    checks = combined.filter((c): c is VerificationCheck => c !== null);
-    verifyOutput = checks.map((check) => `$ ${check.command}\nexit=${check.exit_code}\n${check.output}`).join("\n\n");
-    const passed = checks.length > 0 && checks.every((check) => check.exit_code === 0);
-    recordCheckTurn(progress, session.turns_used + turnsThisRun);
-    hasUnverifiedEdit = false;
-    unverifiedEditTurns = 0;
-    unverifiedEditCount = 0;
-    if (passed) {
-      editsSinceLastPass = 0;
-      syntaxErrorStreak = 0;
-      delimiterImbalanceStreak = 0;
-      unverifiedEditsByFile.clear();
-    } else if (hasSyntaxErrorOutput(verifyOutput)) {
-      syntaxErrorStreak += 1;
-      if (syntaxErrorStreak >= SYNTAX_ERROR_STEP_UP_STREAK) {
-        maybeStepUpEffort("Repeated syntax/parse errors in acceptance checks; stepping up reasoning.");
-        syntaxErrorStreak = 0;
-      }
-    }
-    recordVerifyOutcome("acceptance", passed, verifyOutput);
+    checks = verifyState.checks;
+    verifyOutput = verifyState.verifyOutput;
+    hasUnverifiedEdit = verifyState.hasUnverifiedEdit;
+    unverifiedEditTurns = verifyState.unverifiedEditTurns;
+    unverifiedEditCount = verifyState.unverifiedEditCount;
+    editsSinceLastPass = verifyState.editsSinceLastPass;
+    syntaxErrorStreak = verifyState.syntaxErrorStreak;
+    delimiterImbalanceStreak = verifyState.delimiterImbalanceStreak;
+    verifyErrorSignature = verifyState.verifyErrorSignature;
+    verifyErrorStreak = verifyState.verifyErrorStreak;
     return passed;
   };
 
@@ -290,77 +247,29 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
       turnsThisRun++;
       const turnNumber = session.turns_used + turnsThisRun;
       setActivity(`thinking (turn ${turnNumber})`);
-      const callModel = (effort: ReasoningEffort): Promise<ChatCompletionResult> => {
-        const callRemainingMs = sessionBudgetMs - (Date.now() - runStarted);
-        const formatChars = (n: number) => (n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : `${n}`);
-        return chatCompletion(
-          apiKey,
-          {
-            model,
-            messages: compactMessagesForModel(messages),
-            tools,
-            tool_choice: "auto",
-            max_tokens: max_output_tokens,
-            reasoning_effort: effort,
-            blockFastMode: settings.block_fast_mode,
-            timeoutMs: fanout ? Math.max(1_000, Math.min(MODEL_CALL_TIMEOUT_MS, callRemainingMs)) : interactiveCallTimeoutMs,
-            onStreamProgress: ({ phase, reasoningChars, contentChars, toolCalls }) => {
-              if (phase === "thinking") {
-                setActivity(`thinking (turn ${turnNumber}, ${formatChars(reasoningChars)} chars)`);
-              } else {
-                const detail = toolCalls > 0
-                  ? `${toolCalls} tool call(s)`
-                  : `${formatChars(contentChars)} chars`;
-                setActivity(`streaming output (turn ${turnNumber}, ${detail})`);
-              }
-            },
-            signal: sessionController.signal,
-          },
-          env,
-        );
-      };
-      let res: ChatCompletionResult;
-      try {
-        res = await callModel(activeReasoningEffort);
-        if (res.reasoning_overflow && activeReasoningEffort !== "none" && !sessionController.signal.aborted) {
-          const retryRemainingMs = sessionBudgetMs - (Date.now() - runStarted);
-          if (retryRemainingMs > 1_000) {
-            activeReasoningEffort = "none";
-            stepDownCeiling = "none";
-            progress.reasoning_effort = "none";
-            flushProgress();
-            setActivity(`retrying after reasoning token overflow (turn ${turnNumber}, reasoning: none)`);
-            res = await callModel("none");
-          }
-        }
-      } catch (err) {
-        if (err instanceof ModelStreamStallError && !sessionController.signal.aborted) {
-          const retryRemainingMs = sessionBudgetMs - (Date.now() - runStarted);
-          if (retryRemainingMs > 1_000) {
-            const nextEffort = stepDownReasoningEffort(activeReasoningEffort);
-            activeReasoningEffort = nextEffort;
-            stepDownCeiling = nextEffort;
-            progress.reasoning_effort = nextEffort;
-            flushProgress();
-            const stallKind = err.reason === "idle" ? "stream stall" : "thinking stall";
-            setActivity(`retrying after ${stallKind} (turn ${turnNumber}, reasoning: ${nextEffort})`);
-            try {
-              res = await callModel(nextEffort);
-            } catch (retryErr) {
-              if (retryErr instanceof ModelStreamStallError) {
-                throw new Error(
-                  `Model stream stalled twice on turn ${turnNumber} (including retry with reasoning_effort: ${nextEffort}; stage: model_call, model: ${retryErr.model}).`,
-                );
-              }
-              throw retryErr;
-            }
-          } else {
-            throw err;
-          }
-        } else {
-          throw err;
-        }
-      }
+      const callOutcome = await callModelWithRecovery({
+        apiKey,
+        env,
+        model,
+        messages,
+        tools,
+        maxOutputTokens: max_output_tokens,
+        blockFastMode: settings.block_fast_mode,
+        turnNumber,
+        setActivity,
+        sessionBudgetMs,
+        runStarted,
+        interactiveCallTimeoutMs,
+        isFanout: Boolean(fanout),
+        signal: sessionController.signal,
+        progress,
+        flushProgress,
+        activeReasoningEffort,
+        stepDownCeiling,
+      });
+      activeReasoningEffort = callOutcome.activeReasoningEffort;
+      stepDownCeiling = callOutcome.stepDownCeiling;
+      const res = callOutcome.result;
       totalIn += res.input_tokens;
       totalOut += res.output_tokens;
       totalLatency += res.latency_ms;
@@ -415,87 +324,17 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
         break;
       }
 
-      type PendingCall = { id: string; name: string; args: Record<string, unknown>; parseError?: string };
-      const calls: PendingCall[] = res.tool_calls.map((tc) => {
-        let args: Record<string, unknown> = {};
-        let parseError: string | undefined;
-        const rawArgs = tc.function.arguments ?? "";
-        if (rawArgs.trim().length > 0) {
-          try {
-            const parsed = JSON.parse(rawArgs);
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              args = parsed as Record<string, unknown>;
-            } else {
-              parseError = "arguments must be a JSON object";
-            }
-          } catch (err) {
-            parseError = err instanceof Error ? err.message : String(err);
-          }
-        }
-        return { id: tc.id, name: tc.function.name, args, parseError };
-      });
+      const calls: PendingCall[] = parsePendingCalls(res.tool_calls);
 
       const runCall = async (call: PendingCall): Promise<{ output: string; stop: boolean; failed: boolean; errorSignature?: string }> => {
         if (call.parseError) {
-          return {
-            output: `Error: Invalid JSON arguments for tool '${call.name}' (${call.parseError}). The tool call may have been truncated or contained unescaped characters — retry with valid JSON (or smaller edits).`,
-            stop: false,
-            failed: true,
-          };
+          return { output: invalidArgumentsOutput(call), stop: false, failed: true };
         }
         const fn = call.name;
         const args = call.args;
         try {
-          if (fn === "read_file") {
-            const rawPath = String(args.path ?? "");
-            const normPath = normalizeRel(rawPath);
-            const abs = safePath(session.workdir, rawPath, Boolean(fanout), linkedRoots);
-            if (!existsSync(abs)) throw new Error(missingPathHint(session.workdir, rawPath));
-            if (fanout && statSync(abs).size > 1_000_000) throw new Error("The file exceeds the worker's 1 MB read limit.");
-            const isModified = [...changedFilesSet].some((changed) => normalizeRel(changed) === normPath);
-            if (
-              prefetchedCompleteFiles?.has(normPath)
-              && !isModified
-              && args.start_line === undefined
-              && args.end_line === undefined
-            ) {
-              return {
-                output: `[Already preloaded in full under '## Pre-selected Files' and unmodified since — do not re-read '${normPath}'; proceed directly to edit_file/write_file.]`,
-                stop: false,
-                failed: false,
-              };
-            }
-            const lines = readFileSync(abs, "utf8").split("\n");
-            const start = Math.max(1, Number(args.start_line ?? 1));
-            const end = Math.min(lines.length, Number(args.end_line ?? start + 499));
-            const maxChars = fanout ? 32_000 : Number.POSITIVE_INFINITY;
-            const outLines: string[] = [];
-            let charCount = 0;
-            let lastShown = start - 1;
-            for (let idx = start; idx <= end; idx += 1) {
-              const formatted = `${idx}: ${lines[idx - 1]}`;
-              if (outLines.length > 0 && charCount + formatted.length + 1 > maxChars) break;
-              outLines.push(formatted);
-              charCount += formatted.length + 1;
-              lastShown = idx;
-            }
-            let output = outLines.join("\n");
-            if (lastShown < lines.length) {
-              output += `\n[Truncated: showing lines ${start}-${lastShown} of ${lines.length}. Call read_file with start_line=${lastShown + 1} to read more.]`;
-            }
-            const activeOwned = ownedPathsForSession(db, session.id, fanout?.ownedPaths);
-            if (
-              activeOwned && activeOwned.length > 0
-              && !prefetchedCompleteFiles?.has(normPath)
-              && isOutsideOwnedPaths(normPath, activeOwned)
-            ) {
-              outOfScopeReads += 1;
-              if (outOfScopeReads >= 2) {
-                output += `\n[Scope reminder: '${normPath}' is outside your owned_paths (${activeOwned.join(", ")}). Stop exploring unrelated files and focus on editing your owned files.]`;
-              }
-            }
-            return { output, stop: false, failed: false };
-          }
+          const readOutcome = runReadOnlyTool(fn, args, readCtx);
+          if (readOutcome) return readOutcome;
           if (fn === "write_file") {
             const abs = fileTarget(session.workdir, String(args.path ?? ""), Boolean(fanout), linkedRoots);
             if (isOutsideOwnedPaths(String(args.path ?? ""), ownedPathsForSession(db, session.id, fanout?.ownedPaths))) {
@@ -509,9 +348,7 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
             const priorContent = existsSync(abs) ? readFileSync(abs, "utf8") : null;
             if (priorContent === nextContent) return { output: `No content change ${args.path}`, stop: false, failed: false };
             const normPath = normalizeRel(String(args.path ?? ""));
-            if (!initialLinesByFile.has(normPath)) {
-              initialLinesByFile.set(normPath, priorContent === null ? 0 : priorContent.split("\n").length);
-            }
+            lineMetrics.rememberInitial(normPath, priorContent);
             mkdirSync(dirname(abs), { recursive: true });
             writeFileSync(abs, nextContent, "utf8");
             wroteFiles = true;
@@ -550,9 +387,7 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
             }
             const content = readFileSync(abs, "utf8");
             const normPath = normalizeRel(String(args.path ?? ""));
-            if (!initialLinesByFile.has(normPath)) {
-              initialLinesByFile.set(normPath, content.split("\n").length);
-            }
+            lineMetrics.rememberInitial(normPath, content);
             const target = String(args.target ?? "");
             const replacement = String(args.replacement ?? "");
             const edited = applyUniqueEdit(content, target, replacement, String(args.path ?? ""));
@@ -584,7 +419,7 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
             } else {
               delimiterImbalanceStreak = 0;
             }
-            const initialLines = initialLinesByFile.get(normPath) ?? 0;
+            const initialLines = lineMetrics.initialLines(normPath);
             const currentLines = edited.nextContent.split("\n").length;
             if (
               initialLines >= BLOAT_MIN_INITIAL_LINES
@@ -615,13 +450,6 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
               failed: false,
             };
           }
-          if (fn === "list_files") {
-            return { output: listDirectory(session.workdir, String(args.path ?? "."), Boolean(fanout), linkedRoots), stop: false, failed: false };
-          }
-          if (fn === "search_text") {
-            const output = searchText(session.workdir, String(args.query ?? ""), String(args.path ?? "."), Boolean(fanout), linkedRoots);
-            return { output, stop: false, failed: false };
-          }
           if (fn === "run_script") {
             const name = String(args.script ?? "");
             const command = fanout?.scripts?.[name];
@@ -649,7 +477,14 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
             let stepUpNote = "";
             let partialCheckCue = "";
             if (!sessionController.signal.aborted) {
-              recordVerifyOutcome(`run_script:${name}`, !failed, `exit=${execution.exit_code} timed_out=${execution.timed_out} ${execution.output}`);
+              const verifyState: VerifyState = {
+                checks, verifyOutput, hasUnverifiedEdit, unverifiedEditTurns, unverifiedEditCount,
+                editsSinceLastPass, syntaxErrorStreak, delimiterImbalanceStreak,
+                unverifiedEditsByFile, verifyErrorSignature, verifyErrorStreak,
+              };
+              recordVerifyOutcome(verifyState, `run_script:${name}`, !failed, `exit=${execution.exit_code} timed_out=${execution.timed_out} ${execution.output}`);
+              verifyErrorSignature = verifyState.verifyErrorSignature;
+              verifyErrorStreak = verifyState.verifyErrorStreak;
               if (!failed) {
                 failedCheckStreak = 0;
                 coarseVerifySignatureVal = "";
@@ -874,73 +709,29 @@ export async function executeAgentLoop(context: AgentLoopContext): Promise<Agent
         break;
       }
 
-      if (nudgeDecision && turnsThisRun < turnBudget) {
-        const coverage = declaredScripts.length
-          ? `${passingChecksAtRevision(progress, declaredScripts)}/${declaredScripts.length}`
-          : "not declared";
-        const message = nudgeDecision.reason === "post_green_idle"
-          ? `Progress monitor (${nudgeDecision.reason}): All declared scripts (${coverage}) ALREADY passed at T${progress.green_turn} and no edits have been made since. STOP re-reading files or re-running passing scripts. Call finish_task on your very next turn (or the harness will stop this job for review).`
-          : nudgeDecision.reason === "post_green_overpolish"
-            ? `Progress monitor (${nudgeDecision.reason}): All declared scripts already passed at T${progress.green_window_turn} (${turnNumber - (progress.green_window_turn ?? turnNumber)} turns ago; current coverage ${coverage}). STOP polishing or refactoring passing code. Run any needed check once and call finish_task immediately, or the harness will stop this job for review.`
-            : `Progress monitor (${nudgeDecision.reason}): You are repeating the same action/observation pattern (script coverage ${coverage}). Do not repeat unchanged reads or checks. Call finish_task if done, make a concrete new edit, or call ask_master if blocked.`;
-        messages.push({ role: "user", content: message });
-      }
-
-      const preWriteExploreLimit = autoResumesUsed > 0 ? POST_RESUME_EXPLORE_STOP_TURNS : EXPLORE_STOP_TURNS;
-      const preWriteFirstNudge = prefetchedCompleteFiles && prefetchedCompleteFiles.size > 0
-        ? PREFETCH_EXPLORE_NUDGE_TURNS
-        : EXPLORE_NUDGE_TURNS;
-      const preWriteFinalWarning = preWriteExploreLimit - 2;
-      if (!wroteFiles && turnsThisRun < turnBudget && (exploreStreak === preWriteFirstNudge || (exploreStreak === preWriteFinalWarning && preWriteFinalWarning > preWriteFirstNudge))) {
-        const remaining = Math.max(1, preWriteExploreLimit - exploreStreak);
-        const activeOwned = ownedPathsForSession(db, session.id, fanout?.ownedPaths);
-        const scopeNote = activeOwned?.length ? ` Focus on your owned_paths (${activeOwned.join(", ")}) and stop exploring unrelated files.` : "";
-        messages.push({
-          role: "user",
-          content: `You have spent ${exploreStreak} turns reading without editing any file (${remaining} read-only turn(s) before the harness stops this job).${scopeNote} Begin writing your planned edits on your next turn.`,
-        });
-      } else if (wroteFiles && turnsThisRun < turnBudget && (exploreStreak === POST_WRITE_EXPLORE_NUDGE_TURNS || exploreStreak === POST_WRITE_EXPLORE_STOP_TURNS - 2)) {
-        const remaining = Math.max(1, POST_WRITE_EXPLORE_STOP_TURNS - exploreStreak);
-        messages.push({
-          role: "user",
-          content: `You have spent ${exploreStreak} consecutive read-only turns since your last edit or check (${remaining} turn(s) before the harness stops this job). Stop reading and make your next edit, run a declared script, or call finish_task.`,
-        });
-      }
-
-      if (failedCheckStreak === CONSECUTIVE_FAILED_CHECKS_NUDGE && turnsThisRun < turnBudget) {
-        messages.push({
-          role: "user",
-          content: `Progress monitor: ${failedCheckStreak} consecutive failing checks without a pass. Stop incremental guesswork — read the full error head+tail, rewrite any corrupted block cleanly, or call ask_master if blocked.`,
-        });
-      }
-
-      const unverifiedNudgeAt = declaredScripts.length > 0 ? UNVERIFIED_EDIT_NUDGE_TURNS : NO_SCRIPTS_UNVERIFIED_EDIT_NUDGE_TURNS;
-      const unverifiedWarnAt = declaredScripts.length > 0 ? UNVERIFIED_EDIT_WARN_TURNS : NO_SCRIPTS_UNVERIFIED_EDIT_WARN_TURNS;
-      const unverifiedStopAt = declaredScripts.length > 0 ? UNVERIFIED_EDIT_STOP_TURNS : NO_SCRIPTS_UNVERIFIED_EDIT_STOP_TURNS;
-      if (turnsThisRun < turnBudget && (unverifiedEditTurns === unverifiedNudgeAt || unverifiedEditTurns === unverifiedWarnAt)) {
-        const remaining = Math.max(1, unverifiedStopAt - unverifiedEditTurns);
-        progress.stall_reason = "unverified_edit_streak";
+      const guides = buildTurnGuides({
+        turnNumber,
+        turnsThisRun,
+        turnBudget,
+        nudgeDecision,
+        progress,
+        declaredScripts,
+        wroteFiles,
+        exploreStreak,
+        autoResumesUsed,
+        hasPrefetch: Boolean(prefetchedCompleteFiles && prefetchedCompleteFiles.size > 0),
+        failedCheckStreak,
+        unverifiedEditTurns,
+        unverifiedEditCount,
+        partialCheckTurns,
+        activeOwned: ownedPathsForSession(db, session.id, fanout?.ownedPaths),
+      });
+      if (guides.messages.length) {
         flushProgress();
-        messages.push({
-          role: "user",
-          content: declaredScripts.length > 0
-            ? `Progress monitor (unverified_edit_streak): You have spent ${unverifiedEditTurns} turns (${unverifiedEditCount} edit(s)) editing without running any declared script (${declaredScripts.join(", ")}). STOP editing and call run_script on your very next turn to verify your changes (${remaining} turn(s) before the harness stops this job).`
-            : `Progress monitor (unverified_edit_streak): You have spent ${unverifiedEditTurns} turns (${unverifiedEditCount} edit(s)) editing without verifying or calling finish_task (${remaining} turn(s) before the harness stops this job). Call finish_task if done or ask_master if blocked.`,
-        });
+        for (const content of guides.messages) messages.push({ role: "user", content });
       }
-
-      const staleScripts = declaredScripts.length > 1 && progress.edit_revision > 0
-        ? staleScriptsAtRevision(progress, declaredScripts)
-        : [];
-      if (turnsThisRun < turnBudget && staleScripts.length > 0 && (partialCheckTurns === PARTIAL_CHECK_NUDGE_TURNS || partialCheckTurns === PARTIAL_CHECK_WARN_TURNS)) {
-        const remainingTurns = Math.max(1, PARTIAL_CHECK_STOP_TURNS - partialCheckTurns);
-        progress.stall_reason = "stale_scripts";
-        flushProgress();
-        messages.push({
-          role: "user",
-          content: `Progress monitor (stale_scripts): You have spent ${partialCheckTurns} turns editing and running partial checks without running remaining declared script(s): ${staleScripts.join(", ")}. Run ${staleScripts[0]} on your next turn (${remainingTurns} turn(s) before the harness stops this job).`,
-        });
-      }
+      const staleScripts = guides.staleScripts;
+      const unverifiedStopAt = guides.unverifiedStopAt;
 
       const symptom = stopSymptom({
         sameErrorStreak,

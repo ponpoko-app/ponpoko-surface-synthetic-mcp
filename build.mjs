@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { buildSurface } from "@ponpoko-app/surface-sdk/build";
 import { findSurfaceProcesses, describeSurfaceProcesses } from "./src/core/install-guard.ts";
@@ -35,16 +35,17 @@ try {
       "assets/clients/antigravity.svg",
       "assets/clients/claude.svg",
       "assets/clients/codex.svg",
+      "assets/preview.png",
+      "pages/overview/index.html",
+      "pages/connect/index.html",
+      "pages/memory/index.html",
+      "pages/history/index.html",
     ],
     styles: ["tokens", "components"],
     executables: {
       cli: cliBin,
     },
   });
-
-  // surface-sdk 1.4.0 writes to dist/, while current Ponpoko verifies .ponpoko-build/.
-  await rm(".ponpoko-build", { recursive: true, force: true });
-  await cp("dist", ".ponpoko-build", { recursive: true, verbatimSymlinks: true });
 } finally {
   await rm(buildDir, { recursive: true, force: true });
 }

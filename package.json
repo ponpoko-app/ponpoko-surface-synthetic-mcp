@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@ponpoko-app/surface-sdk": "file:./vendor/ponpoko-app-surface-sdk-1.4.0.tgz"
+    "@ponpoko-app/surface-sdk": "1.9.0"
   },
   "private": true,
   "scripts": {
@@ -8,5 +8,5 @@
     "test": "bun test"
   },
   "type": "module",
-  "version": "1.19.0"
+  "version": "1.20.0"
 }

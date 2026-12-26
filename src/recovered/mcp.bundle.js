@@ -6458,7 +6458,7 @@ function validateFanoutPayload(value) {
 }
 
 // src/core/version.ts
-var SURFACE_VERSION = "1.19.0";
+var SURFACE_VERSION = "1.20.0";
 
 // src/core/fanout-status.ts
 function identifier(value) {

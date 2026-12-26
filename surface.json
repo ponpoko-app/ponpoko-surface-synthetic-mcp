@@ -1,22 +1,24 @@
 {
-  "id": "synthetic-mcp",
-  "name": "Synthetic.new MCP",
-  "version": "1.19.0",
-  "entry": "index.html",
-  "description": "Cross-OS Synthetic.new worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
-  "contributes": [
-    {
-      "slot": "nav",
-      "title": "Synthetic.new MCP",
-      "icon": "assets/icon.png"
-    }
-  ],
   "backend": {
-    "command": "bin/synthetic-mcp",
     "args": [
       "--backend"
-    ]
+    ],
+    "command": "bin/synthetic-mcp"
   },
+  "cli": {
+    "args": [],
+    "command": "bin/synthetic-mcp"
+  },
+  "contributes": [
+    {
+      "icon": "assets/icon.png",
+      "slot": "nav",
+      "title": "Synthetic.new MCP"
+    }
+  ],
+  "description": "Cross-OS Synthetic.new worker MCP server, quota monitor, 1-click client connector, and 3-layer memory dashboard.",
+  "entry": "pages/overview/index.html",
+  "id": "synthetic-mcp",
   "methods": [
     "auth.status",
     "auth.save",
@@ -52,12 +54,40 @@
     "memory.l3_activate",
     "memory.l3_delete"
   ],
-  "cli": {
-    "command": "bin/synthetic-mcp",
-    "args": []
-  },
+  "name": "Synthetic MCP",
   "sandbox": {
-    "network": "external",
-    "filesystem": "user"
-  }
+    "filesystem": "user",
+    "network": "external"
+  },
+  "version": "1.20.0",
+  "pages": [
+    {
+      "id": "overview",
+      "title": "Overview",
+      "entry": "pages/overview/index.html",
+      "status": "ready",
+      "summary": "Live server status, quota monitor, active model & reasoning effort, process control, and quick API key actions."
+    },
+    {
+      "id": "connect",
+      "title": "Connect",
+      "entry": "pages/connect/index.html",
+      "status": "ready",
+      "summary": "1-click MCP client connector (Claude Code, Codex, Antigravity), skill installer, config, and playground."
+    },
+    {
+      "id": "memory",
+      "title": "Memory",
+      "entry": "pages/memory/index.html",
+      "status": "ready",
+      "summary": "3-layer memory dashboard: L3 prompt versions, L2 verified fixes, and L1 active sessions."
+    },
+    {
+      "id": "history",
+      "title": "History",
+      "entry": "pages/history/index.html",
+      "status": "ready",
+      "summary": "Worker run history, running tasks, duration/token stats, and history cleanup."
+    }
+  ]
 }

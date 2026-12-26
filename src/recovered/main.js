@@ -1065,7 +1065,7 @@ var MAX_OUTPUT_TOKENS = 131072;
 var MIN_OUTPUT_TOKENS = 256;
 var RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 // src/core/version.ts
-var SURFACE_VERSION = "1.19.0";
+var SURFACE_VERSION = "1.20.0";
 
 // src/ui/processCard.ts
 function esc(value) {
@@ -1394,7 +1394,8 @@ function copyBtn(text, label) {
   return `<button type="button" class="pp-icon-button sm-copy-btn" data-copy-text="${esc4(text)}" title="${esc4(label)}" aria-label="${esc4(label)}">${ICON_COPY}</button>`;
 }
 function clientEmblem(id) {
-  const src = id === "antigravity" ? "assets/clients/antigravity.svg" : id === "codex" ? "assets/clients/codex.svg" : "assets/clients/claude.svg";
+  const base = (typeof document !== "undefined" && document.body?.dataset?.assetBase) || "";
+  const src = id === "antigravity" ? `${base}assets/clients/antigravity.svg` : id === "codex" ? `${base}assets/clients/codex.svg` : `${base}assets/clients/claude.svg`;
   return `<img class="sm-brand-logo" src="${src}" alt="${esc4(id)}" width="28" height="28">`;
 }
 var STANDARD_MODELS = [
@@ -1752,7 +1753,7 @@ function renderConnect(state) {
   return `
     <div class="sm-connect-top">
       <div class="sm-connect-heading">
-        <img src="assets/icon.png" style="width: 1.5rem; height: 1.5rem; border-radius: 5px; object-fit: cover;" width="24" height="24" alt="Synthetic MCP">
+        <img src="${(typeof document !== "undefined" && document.body?.dataset?.assetBase) || ""}assets/icon.png" style="width: 1.5rem; height: 1.5rem; border-radius: 5px; object-fit: cover;" width="24" height="24" alt="Synthetic MCP">
         <h2>MCP &amp; Skill Connector</h2>
         <span class="pp-status-pill" data-tone="${connectedCount > 0 ? "success" : "neutral"}">${connectedCount}/${state.clients.length}</span>
         <span class="pp-status-pill" data-tone="${skillCount > 0 ? "accent" : "neutral"}">${skillCount}/${state.clients.length} skills</span>
@@ -2228,7 +2229,7 @@ function openProcessesModal(deps) {
 
 // main.ts
 var state = {
-  tab: "overview",
+  tab: (typeof document !== "undefined" && document.body?.dataset?.initialTab) || new URLSearchParams(location.search).get("tab") || "overview",
   memoryTab: "l3",
   auth: null,
   quota: null,

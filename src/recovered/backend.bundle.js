@@ -2733,7 +2733,7 @@ function isInstalledSurfaceRuntime(execPath = process.execPath) {
 }
 
 // src/core/version.ts
-var SURFACE_VERSION = "1.19.0";
+var SURFACE_VERSION = "1.20.0";
 
 // src/core/process-control.ts
 function runSweep(mode, deps) {
